@@ -6,6 +6,8 @@ BetterDiscord plugins by Shawny.
 
 Reduces AFK voice channel moves caused by Discord idle/AFK handling.
 
+Right-click a forum channel and select **Unfollow All Posts** to unfollow its posts in bulk after confirmation. This closes followed posts in the sidebar without deleting or archiving them. Only followed posts available in the client's local stores are included. Requests run sequentially; failures are reported and can be retried. Disabling the plugin stops further requests.
+
 **Install:** BetterDiscord → Plugins → Download → paste:
 
 ```

@@ -1,8 +1,8 @@
 /**
  * @name ShawnyHelper
  * @author Shawny
- * @description Prevent AFK voice channel moves caused by Discord idle/AFK handling and helpers for shawnybot.
- * @version 1.9.7
+ * @description Prevent AFK voice channel moves, bulk unfollow forum posts, and provide helpers for shawnybot.
+ * @version 1.10.0
  * @source https://github.com/shawn2dev/betterdiscord-plugins
  * @updateUrl https://raw.githubusercontent.com/shawn2dev/betterdiscord-plugins/main/ShawnyHelper.plugin.js
  */
@@ -30,6 +30,9 @@ module.exports = class ShawnyHelper {
     this._audioResumeTimer = null;
     this.useAudioKeepalive = true;
     this._autoUpdateInterval = null;
+    this._forumMenuUnpatch = null;
+    this._forumMenuGeneration = 0;
+    this._forumUnfollowJobs = new Map();
     
     // Highlight feature
     this.highlightEnabled = true;
@@ -48,7 +51,7 @@ module.exports = class ShawnyHelper {
     return 'AFK 방지 및 shawnybot helper 기능.';
   }
   getVersion() {
-    return '1.9.7';
+    return '1.10.0';
   }
   getAuthor() {
     return 'Shawny';
@@ -538,6 +541,121 @@ module.exports = class ShawnyHelper {
     return null;
   }
 
+  _getFollowedForumThreads(forum) {
+    const activeThreads = BdApi.Webpack.getStore('ActiveJoinedThreadsStore');
+    const joinedThreads = BdApi.Webpack.getStore('JoinedThreadsStore');
+    const channels = BdApi.Webpack.getStore('ChannelStore');
+    if (!activeThreads?.getActiveJoinedThreadsForParent || !channels?.getChannel) {
+      throw new Error('Discord forum stores are unavailable.');
+    }
+
+    const active = activeThreads.getActiveJoinedThreadsForParent(forum.guild_id, forum.id);
+    const threadIds = new Set(Object.keys(active || {}));
+    for (const thread of joinedThreads?.getInitialOverlayState?.() || []) {
+      if (thread.guildId === forum.guild_id) threadIds.add(thread.threadId);
+    }
+    return [...threadIds].filter((threadId) => {
+      const thread = channels.getChannel(threadId) || active?.[threadId]?.channel;
+      return thread?.parent_id === forum.id && thread.guild_id === forum.guild_id;
+    });
+  }
+
+  _confirmUnfollowForumPosts(forum) {
+    if (this._forumUnfollowJobs.has(forum.id)) return;
+    try {
+      const count = this._getFollowedForumThreads(forum).length;
+      if (!count) {
+        this._toast('No followed posts found in this forum.', { type: 'info' });
+        return;
+      }
+      const generation = this._forumMenuGeneration;
+      BdApi.UI.showConfirmationModal(
+        'Unfollow All Posts',
+        `Unfollow all ${count} followed posts in "${forum.name}"? This does not delete or archive any posts.`,
+        {
+          confirmText: 'Unfollow All',
+          cancelText: 'Cancel',
+          danger: true,
+          onConfirm: () => {
+            if (this._forumMenuGeneration === generation) return this._unfollowForumPosts(forum);
+          },
+        },
+      );
+    } catch (error) {
+      console.error('[ShawnyHelper] Could not read followed forum posts:', error);
+      this._toast('Could not read followed posts. Discord may have updated.', { type: 'error' });
+    }
+  }
+
+  async _unfollowForumPosts(forum) {
+    if (this._forumUnfollowJobs.has(forum.id)) return;
+    const job = {};
+    this._forumUnfollowJobs.set(forum.id, job);
+    let completed = 0;
+    let failed = 0;
+
+    try {
+      const actions = BdApi.Webpack.getByKeys('joinThread', 'leaveThread');
+      if (typeof actions?.leaveThread !== 'function') {
+        throw new Error('Discord thread actions are unavailable.');
+      }
+      const threadIds = this._getFollowedForumThreads(forum);
+      this._toast(`Unfollowing ${threadIds.length} posts in "${forum.name}"...`, { type: 'info' });
+      for (const threadId of threadIds) {
+        if (this._forumUnfollowJobs.get(forum.id) !== job) return;
+        try {
+          await actions.leaveThread(threadId);
+          completed += 1;
+        } catch (error) {
+          failed += 1;
+          console.warn(`[ShawnyHelper] Could not unfollow thread ${threadId}:`, error);
+        }
+      }
+      if (this._forumUnfollowJobs.get(forum.id) !== job) return;
+      this._toast(
+        `Unfollowed ${completed} posts in "${forum.name}".${failed ? ` Failed: ${failed}. Retry to try again.` : ''}`,
+        { type: failed ? 'warning' : 'success' },
+      );
+    } catch (error) {
+      console.error('[ShawnyHelper] Could not unfollow forum posts:', error);
+      this._toast('Could not unfollow posts. Discord may have updated.', { type: 'error' });
+    } finally {
+      if (this._forumUnfollowJobs.get(forum.id) === job) {
+        this._forumUnfollowJobs.delete(forum.id);
+      }
+    }
+  }
+
+  _patchForumContextMenu() {
+    try {
+      this._forumMenuUnpatch = BdApi.ContextMenu.patch('channel-context', (tree, props) => {
+        const forum = props?.channel;
+        if (!forum?.guild_id || forum.type !== 15) return;
+        const menu = BdApi.Utils.findInTree(
+          tree,
+          (node) => node?.props?.navId === 'channel-context',
+          { walkable: ['props', 'children'] },
+        );
+        if (!menu?.props) return;
+        const children = menu.props.children;
+        const items = Array.isArray(children) ? children : children ? [children] : [];
+        const group = BdApi.ContextMenu.buildMenuChildren([{
+          type: 'group',
+          items: [{
+            id: 'shawnyhelper-unfollow-forum-posts',
+            label: 'Unfollow All Posts',
+            danger: true,
+            disabled: this._forumUnfollowJobs.has(forum.id),
+            action: () => this._confirmUnfollowForumPosts(forum),
+          }],
+        }]);
+        menu.props.children = [...items, ...(Array.isArray(group) ? group : [group])];
+      });
+    } catch (error) {
+      console.error('[ShawnyHelper] Could not patch forum context menu:', error);
+    }
+  }
+
   start() {
     try {
       const saved = this._load();
@@ -571,6 +689,7 @@ module.exports = class ShawnyHelper {
     };
     document.addEventListener('visibilitychange', this._onVisibility);
 
+    this._patchForumContextMenu();
     this._startAutoUpdateChecks();
 
     this._toast(
@@ -582,6 +701,10 @@ module.exports = class ShawnyHelper {
   }
 
   stop() {
+    this._forumMenuGeneration += 1;
+    this._forumMenuUnpatch?.();
+    this._forumMenuUnpatch = null;
+    this._forumUnfollowJobs.clear();
     this._stopAutoUpdateChecks();
     if (this.patchRetryTimer) {
       clearInterval(this.patchRetryTimer);
