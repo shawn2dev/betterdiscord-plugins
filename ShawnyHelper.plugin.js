@@ -2,7 +2,7 @@
  * @name ShawnyHelper
  * @author Shawny
  * @description Prevent AFK voice channel moves, bulk unfollow forum posts, and provide helpers for shawnybot.
- * @version 1.10.0
+ * @version 1.10.1
  * @source https://github.com/shawn2dev/betterdiscord-plugins
  * @updateUrl https://raw.githubusercontent.com/shawn2dev/betterdiscord-plugins/main/ShawnyHelper.plugin.js
  */
@@ -51,7 +51,7 @@ module.exports = class ShawnyHelper {
     return 'AFK 방지 및 shawnybot helper 기능.';
   }
   getVersion() {
-    return '1.10.0';
+    return '1.10.1';
   }
   getAuthor() {
     return 'Shawny';
@@ -554,10 +554,9 @@ module.exports = class ShawnyHelper {
     for (const thread of joinedThreads?.getInitialOverlayState?.() || []) {
       if (thread.guildId === forum.guild_id) threadIds.add(thread.threadId);
     }
-    return [...threadIds].filter((threadId) => {
-      const thread = channels.getChannel(threadId) || active?.[threadId]?.channel;
-      return thread?.parent_id === forum.id && thread.guild_id === forum.guild_id;
-    });
+    return [...threadIds]
+      .map((threadId) => channels.getChannel(threadId) || active?.[threadId]?.channel)
+      .filter((thread) => thread?.parent_id === forum.id && thread.guild_id === forum.guild_id);
   }
 
   _confirmUnfollowForumPosts(forum) {
@@ -599,16 +598,16 @@ module.exports = class ShawnyHelper {
       if (typeof actions?.leaveThread !== 'function') {
         throw new Error('Discord thread actions are unavailable.');
       }
-      const threadIds = this._getFollowedForumThreads(forum);
-      this._toast(`Unfollowing ${threadIds.length} posts in "${forum.name}"...`, { type: 'info' });
-      for (const threadId of threadIds) {
+      const threads = this._getFollowedForumThreads(forum);
+      this._toast(`Unfollowing ${threads.length} posts in "${forum.name}"...`, { type: 'info' });
+      for (const thread of threads) {
         if (this._forumUnfollowJobs.get(forum.id) !== job) return;
         try {
-          await actions.leaveThread(threadId);
+          await actions.leaveThread(thread);
           completed += 1;
         } catch (error) {
           failed += 1;
-          console.warn(`[ShawnyHelper] Could not unfollow thread ${threadId}:`, error);
+          console.warn(`[ShawnyHelper] Could not unfollow thread ${thread.id}:`, error);
         }
       }
       if (this._forumUnfollowJobs.get(forum.id) !== job) return;
