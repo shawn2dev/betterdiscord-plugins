@@ -2,7 +2,7 @@
  * @name ShawnyHelper
  * @author Shawny
  * @description Prevent AFK voice channel moves, bulk unfollow forum posts, and provide helpers for shawnybot.
- * @version 1.10.1
+ * @version 1.10.2
  * @source https://github.com/shawn2dev/betterdiscord-plugins
  * @updateUrl https://raw.githubusercontent.com/shawn2dev/betterdiscord-plugins/main/ShawnyHelper.plugin.js
  */
@@ -16,6 +16,8 @@ const _UPDATE_RAW_PATH = `${_UPDATE_REPO}/${_UPDATE_BRANCH}/${_UPDATE_FILENAME}`
 const _UPDATE_COMMITS_URL = `https://api.github.com/repos/${_UPDATE_REPO}/commits/${_UPDATE_BRANCH}`;
 const _AUTO_UPDATE_INITIAL_DELAY_MS = 5000;
 const _AUTO_UPDATE_INTERVAL_MS = 1000 * 60 * 60;
+const _FORUM_UNFOLLOW_INTERVAL_MS = 1500;
+const _FORUM_UNFOLLOW_MAX_RETRIES = 5;
 
 module.exports = class ShawnyHelper {
   constructor() {
@@ -51,7 +53,7 @@ module.exports = class ShawnyHelper {
     return 'AFK 방지 및 shawnybot helper 기능.';
   }
   getVersion() {
-    return '1.10.1';
+    return '1.10.2';
   }
   getAuthor() {
     return 'Shawny';
@@ -586,6 +588,40 @@ module.exports = class ShawnyHelper {
     }
   }
 
+  _getForumUnfollowRetryDelay(error, retry) {
+    const status = error?.status ?? error?.statusCode ?? error?.response?.status;
+    if (Number(status) !== 429) return null;
+    const headers = error?.response?.headers ?? error?.headers;
+    const retryAfter = error?.body?.retry_after ?? error?.response?.body?.retry_after ??
+      error?.response?.data?.retry_after ?? error?.retry_after ??
+      headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? headers?.['Retry-After'];
+    if (retryAfter != null && retryAfter !== '') {
+      const seconds = Number(retryAfter);
+      const delayMs = Number.isFinite(seconds) && seconds >= 0
+        ? seconds * 1000
+        : Date.parse(retryAfter) - Date.now();
+      if (Number.isFinite(delayMs)) {
+        return Math.max(_FORUM_UNFOLLOW_INTERVAL_MS, Math.ceil(delayMs) + 250);
+      }
+    }
+    return 5000 * (2 ** retry);
+  }
+
+  _waitForForumUnfollow(forumId, job, delayMs) {
+    if (this._forumUnfollowJobs.get(forumId) !== job) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        job.cancelWait = null;
+        resolve(this._forumUnfollowJobs.get(forumId) === job);
+      }, delayMs);
+      job.cancelWait = () => {
+        clearTimeout(timer);
+        job.cancelWait = null;
+        resolve(false);
+      };
+    });
+  }
+
   async _unfollowForumPosts(forum) {
     if (this._forumUnfollowJobs.has(forum.id)) return;
     const job = {};
@@ -600,14 +636,40 @@ module.exports = class ShawnyHelper {
       }
       const threads = this._getFollowedForumThreads(forum);
       this._toast(`Unfollowing ${threads.length} posts in "${forum.name}"...`, { type: 'info' });
+      let firstRequest = true;
       for (const thread of threads) {
+        if (!firstRequest && !await this._waitForForumUnfollow(forum.id, job, _FORUM_UNFOLLOW_INTERVAL_MS)) return;
+        firstRequest = false;
         if (this._forumUnfollowJobs.get(forum.id) !== job) return;
-        try {
-          await actions.leaveThread(thread);
-          completed += 1;
-        } catch (error) {
-          failed += 1;
-          console.warn(`[ShawnyHelper] Could not unfollow thread ${thread.id}:`, error);
+        let retry = 0;
+        while (this._forumUnfollowJobs.get(forum.id) === job) {
+          try {
+            await actions.leaveThread(thread);
+            completed += 1;
+            break;
+          } catch (error) {
+            if (this._forumUnfollowJobs.get(forum.id) !== job) return;
+            const delayMs = this._getForumUnfollowRetryDelay(error, retry);
+            if (delayMs !== null) {
+              if (retry >= _FORUM_UNFOLLOW_MAX_RETRIES) {
+                this._toast(
+                  `Stopped due to repeated Discord rate limits. Unfollowed ${completed} of ${threads.length} posts in "${forum.name}". Try again later for the remaining posts.`,
+                  { type: 'warning' },
+                );
+                return;
+              }
+              retry += 1;
+              this._toast(
+                `Discord rate limit: waiting ${Math.ceil(delayMs / 1000)} seconds before retrying (${retry}/${_FORUM_UNFOLLOW_MAX_RETRIES}).`,
+                { type: 'info' },
+              );
+              if (!await this._waitForForumUnfollow(forum.id, job, delayMs)) return;
+              continue;
+            }
+            failed += 1;
+            console.warn(`[ShawnyHelper] Could not unfollow thread ${thread.id}:`, error);
+            break;
+          }
         }
       }
       if (this._forumUnfollowJobs.get(forum.id) !== job) return;
@@ -703,6 +765,7 @@ module.exports = class ShawnyHelper {
     this._forumMenuGeneration += 1;
     this._forumMenuUnpatch?.();
     this._forumMenuUnpatch = null;
+    for (const job of this._forumUnfollowJobs.values()) job.cancelWait?.();
     this._forumUnfollowJobs.clear();
     this._stopAutoUpdateChecks();
     if (this.patchRetryTimer) {
