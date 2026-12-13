@@ -6,6 +6,8 @@ BetterDiscord plugins by Shawny.
 
 Reduces AFK voice channel moves caused by Discord idle/AFK handling.
 
+For shawnybot client-header testing, the plugin forwards interaction headers to the configured Worker endpoint. The bot attaches them as `client-headers.json` in its command log. Detected shawnybot HTTP commands wait up to three seconds for header ingestion before being sent; other requests remain immediate. Header ingestion failures do not prevent the command from being sent. Request headers can contain credentials, so keep the log channel restricted.
+
 Right-click a text or announcement channel and select **Unfollow All Threads**, or select **Unfollow All Posts** on a forum channel, to unfollow its threads in bulk after confirmation. This closes followed threads in the sidebar without deleting or archiving them. Only followed threads available in the client's local stores are included. Requests run sequentially with a 1.5-second interval. Discord rate limits are retried using the server's retry delay, or exponential backoff if none is provided. After five unsuccessful retries for a thread, the batch stops; run it again later for the remaining threads. Other failures are reported. Disabling the plugin cancels pending waits and stops further requests.
 
 **Install:** BetterDiscord → Plugins → Download → paste:

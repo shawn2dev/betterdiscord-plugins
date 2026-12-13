@@ -2,7 +2,7 @@
  * @name ShawnyHelper
  * @author Shawny
  * @description Prevent AFK voice channel moves, bulk unfollow channel threads and forum posts, and provide helpers for shawnybot.
- * @version 1.11.2
+ * @version 1.11.3
  * @source https://github.com/shawn2dev/betterdiscord-plugins
  * @updateUrl https://raw.githubusercontent.com/shawn2dev/betterdiscord-plugins/main/ShawnyHelper.plugin.js
  */
@@ -18,6 +18,7 @@ const _AUTO_UPDATE_INITIAL_DELAY_MS = 5000;
 const _AUTO_UPDATE_INTERVAL_MS = 1000 * 60 * 60;
 const _FORUM_UNFOLLOW_INTERVAL_MS = 1500;
 const _FORUM_UNFOLLOW_MAX_RETRIES = 5;
+const _CLIENT_LOG_INGEST_TIMEOUT_MS = 3000;
 
 const _CLIENT_LOG = {
   enabled: true,
@@ -66,7 +67,7 @@ module.exports = class ShawnyHelper {
     return 'AFK 방지 및 shawnybot helper 기능.';
   }
   getVersion() {
-    return '1.11.2';
+    return '1.11.3';
   }
   getAuthor() {
     return 'Shawny';
@@ -500,12 +501,39 @@ module.exports = class ShawnyHelper {
     for (const method of ['post', 'request', 'put', 'patch']) {
       if (!this._canPatchProperty(http, method)) continue;
       try {
-        BdApi.Patcher.before(
+        BdApi.Patcher.instead(
           'ShawnyHelperClientLog',
           http,
           method,
-          (_, args) => {
-            this._observeClientLog(() => this._maybeLogFromHttpArgs(args, method));
+          (thisObj, args, original) => {
+            const sendOriginal = () => this._callOriginal(original, thisObj, args);
+            let details;
+            let interaction;
+            try {
+              if (this._isClientLogActive()) {
+                details = this._extractRequestArgs(args, method);
+                if (this._isInteractionsUrl(details.url) && details.bodyText) {
+                  interaction = JSON.parse(details.bodyText);
+                }
+              }
+            } catch (_) {}
+            if (!this._isOurApplication(interaction) || !interaction.channel_id || !interaction.data?.name) {
+              this._observeClientLog(() => this._maybeLogFromHttpArgs(args, method));
+              return sendOriginal();
+            }
+            let timer;
+            const timeout = new Promise((resolve) => {
+              timer = setTimeout(() => {
+                console.warn('[ShawnyHelper] Client header ingestion timed out; sending command.');
+                resolve();
+              }, _CLIENT_LOG_INGEST_TIMEOUT_MS);
+            });
+            const ingestion = this._ingestInteractionHeaders(details.headers, interaction).catch((error) => {
+              console.warn('[ShawnyHelper] Client header ingestion failed; sending command:', error);
+            });
+            return Promise.race([ingestion, timeout])
+              .then(sendOriginal)
+              .finally(() => clearTimeout(timer));
           },
         );
         patched += 1;
