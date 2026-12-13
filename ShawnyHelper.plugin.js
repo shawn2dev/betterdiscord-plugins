@@ -2,7 +2,7 @@
  * @name ShawnyHelper
  * @author Shawny
  * @description Prevent AFK voice channel moves, bulk unfollow channel threads and forum posts, and provide helpers for shawnybot.
- * @version 1.11.1
+ * @version 1.11.2
  * @source https://github.com/shawn2dev/betterdiscord-plugins
  * @updateUrl https://raw.githubusercontent.com/shawn2dev/betterdiscord-plugins/main/ShawnyHelper.plugin.js
  */
@@ -66,7 +66,7 @@ module.exports = class ShawnyHelper {
     return 'AFK 방지 및 shawnybot helper 기능.';
   }
   getVersion() {
-    return '1.11.1';
+    return '1.11.2';
   }
   getAuthor() {
     return 'Shawny';
@@ -361,7 +361,7 @@ module.exports = class ShawnyHelper {
     );
   }
 
-  async _captureFetchInteraction(input, init) {
+  async _captureFetchInteraction(input, init = {}) {
     const url = this._syncFetchUrl(input, init);
     if (!this._isInteractionsUrl(url)) return;
 
@@ -375,6 +375,17 @@ module.exports = class ShawnyHelper {
 
   _callOriginal(original, thisObj, args) {
     return Reflect.apply(original, thisObj, args);
+  }
+
+  _observeClientLog(capture) {
+    try {
+      if (!this._isClientLogActive()) return;
+      Promise.resolve(capture()).catch((error) => {
+        console.warn('[ShawnyHelper] client log capture failed:', error);
+      });
+    } catch (error) {
+      console.warn('[ShawnyHelper] client log capture failed:', error);
+    }
   }
 
   _collectFetchPatchTargets() {
@@ -408,20 +419,12 @@ module.exports = class ShawnyHelper {
 
   _patchFetchTarget(obj, key) {
     try {
-      BdApi.Patcher.instead(
+      BdApi.Patcher.before(
         'ShawnyHelperClientLog',
         obj,
         key,
-        async (thisObj, args, original) => {
-          const url = this._syncFetchUrl(args[0], args[1]);
-          if (this._isClientLogActive() && this._isInteractionsUrl(url)) {
-            try {
-              await this._captureFetchInteraction(args[0], args[1]);
-            } catch (err) {
-              console.warn('[ShawnyHelper] fetch capture failed:', err);
-            }
-          }
-          return this._callOriginal(original, thisObj, args);
+        (_, args) => {
+          this._observeClientLog(() => this._captureFetchInteraction(args[0], args[1]));
         },
       );
       return 1;
@@ -497,17 +500,12 @@ module.exports = class ShawnyHelper {
     for (const method of ['post', 'request', 'put', 'patch']) {
       if (!this._canPatchProperty(http, method)) continue;
       try {
-        BdApi.Patcher.instead(
+        BdApi.Patcher.before(
           'ShawnyHelperClientLog',
           http,
           method,
-          async (_, args, original) => {
-            try {
-              await this._maybeLogFromHttpArgs(args, method);
-            } catch (err) {
-              console.warn('[ShawnyHelper] http capture failed:', err);
-            }
-            return original(...args);
+          (_, args) => {
+            this._observeClientLog(() => this._maybeLogFromHttpArgs(args, method));
           },
         );
         patched += 1;
@@ -535,17 +533,12 @@ module.exports = class ShawnyHelper {
         const [mod, key] = result;
         if (!mod || !key || !this._canPatchProperty(mod, key)) continue;
 
-        BdApi.Patcher.instead(
+        BdApi.Patcher.before(
           'ShawnyHelperClientLog',
           mod,
           key,
-          async (_, args, original) => {
-            try {
-              await this._maybeLogFromHttpArgs(args, 'post');
-            } catch (err) {
-              console.warn('[ShawnyHelper] interaction fn capture failed:', err);
-            }
-            return original(...args);
+          (_, args) => {
+            this._observeClientLog(() => this._maybeLogFromHttpArgs(args, 'post'));
           },
         );
         patched += 1;
@@ -582,29 +575,17 @@ module.exports = class ShawnyHelper {
         },
       );
 
-      BdApi.Patcher.instead(
+      BdApi.Patcher.before(
         'ShawnyHelperClientLog',
         XMLHttpRequest.prototype,
         'send',
-        async (xhr, args, original) => {
-          const meta = this._xhrMeta.get(xhr);
-          if (
-            meta?.url &&
-            this._isClientLogActive() &&
-            this._isInteractionsUrl(meta.url)
-          ) {
-            try {
-              const bodyText = typeof args[0] === 'string' ? args[0] : '';
-              await this._processInteractionTraffic(
-                meta.url,
-                meta.headers,
-                bodyText,
-              );
-            } catch (err) {
-              console.warn('[ShawnyHelper] xhr capture failed:', err);
-            }
-          }
-          return original(...args);
+        (xhr, args) => {
+          this._observeClientLog(() => {
+            const meta = this._xhrMeta.get(xhr);
+            if (!meta?.url) return;
+            const bodyText = typeof args[0] === 'string' ? args[0] : '';
+            return this._processInteractionTraffic(meta.url, meta.headers, bodyText);
+          });
         },
       );
 
@@ -626,20 +607,12 @@ module.exports = class ShawnyHelper {
       const [mod, key] = result;
       if (!mod || !key || !this._canPatchProperty(mod, key)) return 0;
 
-      BdApi.Patcher.instead(
+      BdApi.Patcher.before(
         'ShawnyHelperClientLog',
         mod,
         key,
-        async (thisObj, args, original) => {
-          const url = this._syncFetchUrl(args[0], args[1]);
-          if (this._isClientLogActive() && this._isInteractionsUrl(url)) {
-            try {
-              await this._captureFetchInteraction(args[0], args[1]);
-            } catch (err) {
-              console.warn('[ShawnyHelper] native fetch capture failed:', err);
-            }
-          }
-          return this._callOriginal(original, thisObj, args);
+        (_, args) => {
+          this._observeClientLog(() => this._captureFetchInteraction(args[0], args[1]));
         },
       );
       return 1;
